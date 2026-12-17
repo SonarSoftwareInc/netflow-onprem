@@ -2,21 +2,23 @@
 
 namespace Tests\Feature\Jobs;
 
-use App\Helpers\GraphQL;
 use App\Jobs\ProcessNetflowData;
 use App\Models\Account;
 use App\Models\DataUsage;
 use App\Models\NetflowOnPremise;
 use Exception;
+use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
 use ReflectionClass;
+use Tests\Support\StoresCaptures;
 use Tests\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 class ProcessNetflowDataTest extends TestCase
 {
     use RefreshDatabase;
+    use StoresCaptures;
 
     #[Test]
     public function nothing_processed_if_netflow_not_initialized(): void
@@ -54,54 +56,216 @@ class ProcessNetflowDataTest extends TestCase
         $this->assertEquals(0, DataUsage::count());
     }
 
-    // This test (and others) rely on the fact that we have a clean demo seeded instance that the environment is pointed
-    // at and of course that the token is valid so that it can access the instance.
     #[Test]
-    #[Group("live-sonar")]
     public function a_valid_file_updates_statistics_creates_usage_and_saves_account_counters(): void
     {
-        $this->artisan("sonar:netflow:initialize")
-            ->assertSuccessful();
-        $netflow = NetflowOnPremise::first();
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $netflow = $this->initialize();
         $this->assertNull($netflow->last_processed_filename);
 
-        $this->assertEquals(0, DataUsage::count());
-
-        $process = new ProcessNetflowData("/testData/2024/08/28/nfcapd.202408281445", "/testData/");
-        $process->handle();
+        $this->process($this->storeCapture("202408281445"));
 
         $netflow->refresh();
-        $statistics = $netflow->statistics;
-        $this->assertEqualsCanonicalizing(
-            [
-                "last" => [
-                    "bytes_in" => 0,
-                    "bytes_out" => 2795,
-                    "flows" => 2,
-                ],
-                "total" => [
-                    "files" => 1,
-                    "bytes_in" => 0,
-                    "bytes_out" => 2795,
-                    "flows" => 2,
-                ],
-                "usage_records" => 2,
+        $statistics = [
+            "last" => [
+                "bytes_in" => 0,
+                "bytes_out" => 2795,
+                "flows" => 2,
             ],
-            $statistics
+            "total" => [
+                "files" => 1,
+                "bytes_in" => 0,
+                "bytes_out" => 2795,
+                "flows" => 2,
+            ],
+            "usage_records" => 2,
+        ];
+        $this->assertEquals($statistics, $netflow->statistics);
+        $this->assertSame("nfcapd.202408281445", $netflow->last_processed_filename);
+
+        // A new account starts with an empty record, because Sonar needs two counters to calculate usage
+        $this->assertSame(
+            [[3, 0, 0], [3, 0, 2795]],
+            DataUsage::orderBy("id")->get()->map(fn ($usage) => [
+                $usage->account_id,
+                $usage->bytes_in,
+                $usage->bytes_out,
+            ])->all()
         );
+        // The last matching flow was seen at 14:44:23.990
+        $this->assertSame("2024-08-28 14:44:23", DataUsage::max("end_time"));
 
-        $this->assertEquals(2, DataUsage::count());
-        $this->assertEquals(0, DataUsage::sum("bytes_in"));
-        $this->assertEquals(2795, DataUsage::sum("bytes_out"));
-        $this->assertEquals(2, DataUsage::where("account_id", 3)->count());
+        $this->assertAccountCounters(3, 0, 2795);
 
-        $this->assertEquals(1, Account::count());
-        $account = Account::first();
-        $this->assertEquals(3, $account->id);
-        $this->assertEquals(0, $account->bytes_in);
-        $this->assertEquals(2795, $account->bytes_out);
+        $reported = $this->sonar->netflowOnPremises[$netflow->id];
+        $this->assertEquals($statistics, json_decode($reported["statistics"], true));
+        $this->assertSame("nfcapd.202408281445", $reported["last_processed_filename"]);
+        $this->assertSame(3821, $reported["last_processed_size"]);
+        $this->assertNotNull($reported["last_processed_timestamp"]);
+    }
 
-        $this->appCleanup();
+    #[Test]
+    public function traffic_between_two_accounts_is_counted_for_both(): void
+    {
+        $this->sonar->assignIp(3, "192.168.1.1");
+        $this->sonar->assignIp(4, "192.168.1.0");
+        $this->initialize();
+
+        $this->process($this->storeCapture("202408281445"));
+
+        $this->assertAccountCounters(3, 212, 156);
+        $this->assertAccountCounters(4, 30324 + 156, 33010 + 9168 + 212);
+    }
+
+    #[Test]
+    public function ipv6_traffic_is_counted_for_the_account_with_the_prefix(): void
+    {
+        $this->sonar->assignIp(3, "2001:db8:1::/48");
+        $this->initialize();
+
+        $this->process($this->storeCapture("202408281445", $this->ipv6Capture()));
+
+        $this->assertAccountCounters(3, 4500, 1500);
+    }
+
+    #[Test]
+    public function counters_keep_growing_with_each_file(): void
+    {
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $netflow = $this->initialize();
+
+        $this->process($this->storeCapture("202408281445"));
+        $this->process($this->storeCapture("202408281450"));
+
+        $this->assertAccountCounters(3, 0, 2 * 2795);
+        $this->assertSame([0, 2795, 2 * 2795], DataUsage::orderBy("id")->pluck("bytes_out")->all());
+        $statistics = $netflow->refresh()->statistics;
+        $this->assertSame(2795, $statistics["last"]["bytes_out"]);
+        $this->assertSame(2 * 2795, $statistics["total"]["bytes_out"]);
+        $this->assertSame(2, $statistics["total"]["files"]);
+    }
+
+    #[Test]
+    public function files_missed_since_the_last_one_are_processed_too(): void
+    {
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $netflow = $this->initialize();
+        $this->process($this->storeCapture("202408282350"));
+
+        // The application was not told about 23:55, and the collector was not running at 00:00
+        $this->storeCapture("202408282355");
+        $this->process($this->storeCapture("202408290005"));
+
+        $netflow->refresh();
+        $this->assertSame("nfcapd.202408290005", $netflow->last_processed_filename);
+        $this->assertSame(3, $netflow->statistics["total"]["files"]);
+        $this->assertAccountCounters(3, 0, 3 * 2795);
+    }
+
+    #[Test]
+    public function files_without_traffic_for_any_account_still_count_as_processed(): void
+    {
+        $this->sonar->assignIp(3, "203.0.113.0/24");
+        $netflow = $this->initialize();
+
+        $this->process($this->storeCapture("202408281445"));
+
+        $netflow->refresh();
+        $this->assertSame("nfcapd.202408281445", $netflow->last_processed_filename);
+        $this->assertSame(1, $netflow->statistics["total"]["files"]);
+        $this->assertSame(0, $netflow->statistics["total"]["flows"]);
+        $this->assertEquals(0, DataUsage::count());
+    }
+
+    #[Test]
+    public function a_file_waits_until_sonar_returns_ip_assignments(): void
+    {
+        $netflow = $this->initialize();
+        $file = $this->storeCapture("202408281445");
+
+        $this->process($file);
+        $this->assertNull($netflow->refresh()->last_processed_filename);
+
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $this->sonar->denied = ["account_ip_assignments"];
+        $this->process($file);
+        $this->assertNull($netflow->refresh()->last_processed_filename);
+        $this->assertEquals(0, DataUsage::count());
+
+        $this->sonar->denied = [];
+        $this->process($file);
+        $this->assertSame("nfcapd.202408281445", $netflow->refresh()->last_processed_filename);
+        $this->assertAccountCounters(3, 0, 2795);
+    }
+
+    #[Test]
+    public function a_file_can_be_retried_after_sonar_was_unreachable(): void
+    {
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $netflow = $this->initialize();
+        $file = $this->storeCapture("202408281445");
+
+        $this->sonar->offline = true;
+        try {
+            $this->process($file);
+            $this->fail("The connection error was hidden, so the queue would not retry the job");
+        } catch (ConnectException) {
+            $this->assertNull($netflow->refresh()->last_processed_filename);
+            $this->assertEquals(0, DataUsage::count());
+        }
+
+        $this->sonar->offline = false;
+        $this->process($file);
+
+        $this->assertAccountCounters(3, 0, 2795);
+    }
+
+    #[Test]
+    public function usage_is_not_counted_twice_if_sonar_rejects_the_progress_update(): void
+    {
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $this->initialize();
+        $this->sonar->denied = ["updateNetflowOnPremise"];
+        try {
+            $this->process($this->storeCapture("202408281445"));
+            $this->fail("The rejected update was hidden");
+        } catch (Exception $e) {
+            $this->assertSame("Insufficient authorization to access resource.", $e->getMessage());
+        }
+
+        $this->sonar->denied = [];
+        $this->process($this->storeCapture("202408281450"));
+
+        $this->assertAccountCounters(3, 0, 2 * 2795);
+    }
+
+    #[Test]
+    public function a_corrupt_capture_is_an_error_and_is_not_marked_as_processed(): void
+    {
+        $this->sonar->assignIp(3, "10.40.0.32");
+        $netflow = $this->initialize();
+        $file = $this->storeCapture("202408281445");
+        Storage::put($file, substr_replace(Storage::get($file), "ZZZZZZZZ", 400, 8));
+
+        try {
+            $this->process($file);
+            $this->fail("The unreadable file was ignored");
+        } catch (Exception $e) {
+            $this->assertStringStartsWith("NFDUMP ERROR", $e->getMessage());
+        }
+
+        $this->assertNull($netflow->refresh()->last_processed_filename);
+    }
+
+    #[Test]
+    public function the_first_file_needs_a_name_with_a_timestamp(): void
+    {
+        $this->initialize();
+        Storage::put("/netflowData/capture.2024.08.28", "data");
+
+        $this->expectExceptionMessage("unknown filename format: 'capture.2024.08.28'");
+
+        $this->process("/netflowData/capture.2024.08.28");
     }
 
     #[Test]
@@ -163,11 +327,24 @@ class ProcessNetflowDataTest extends TestCase
         $this->assertNull($this->invokePrivateMethod($job, "lookupAccountId", ["2001:db9::1"]));
     }
 
-    private function appCleanup(): void
+    private function initialize(): NetflowOnPremise
     {
-        $gql = new GraphQL();
-        $netflow = NetflowOnPremise::first();
-        $gql->post($netflow->deleteMutation());
+        Storage::fake();
+        $this->artisan("sonar:netflow:initialize")
+            ->assertSuccessful();
+
+        return NetflowOnPremise::sole();
+    }
+
+    private function process(string $file): void
+    {
+        (new ProcessNetflowData($file))->handle();
+    }
+
+    private function assertAccountCounters(int $accountId, int $bytesIn, int $bytesOut): void
+    {
+        $account = Account::findOrFail($accountId);
+        $this->assertSame([$bytesIn, $bytesOut], [$account->bytes_in, $account->bytes_out]);
     }
 
     /**

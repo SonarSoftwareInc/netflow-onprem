@@ -2,18 +2,17 @@
 
 namespace Tests\Feature\Commands;
 
-use App\Helpers\GraphQL;
 use App\Models\NetflowOnPremise;
+use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 final class InitializeNetflowTest extends TestCase
 {
     use RefreshDatabase;
+
     #[Test]
-    #[Group("live-sonar")]
     public function initializing_netflow_succeeds_if_environment_variables_setup(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
@@ -21,57 +20,90 @@ final class InitializeNetflowTest extends TestCase
         $this->artisan("sonar:netflow:initialize")
             ->assertSuccessful();
 
-        $netflow = NetflowOnPremise::first();
+        $netflow = NetflowOnPremise::sole();
         $this->assertEquals(env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"), $netflow->name);
-        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);        $this->assertNull($netflow->last_processed_timestamp);
+        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);
+        $this->assertNull($netflow->last_processed_timestamp);
         $this->assertNull($netflow->last_processed_filename);
         $this->assertNull($netflow->last_processed_size);
-        $this->appCleanup();
+
+        // Later updates are sent for this ID, so it has to be the one Sonar assigned
+        $this->assertCount(1, $this->sonar->netflowOnPremises);
+        $registered = $this->sonar->netflowOnPremises[$netflow->id];
+        $this->assertSame($netflow->name, $registered["name"]);
+        $this->assertSame($netflow->ip, $registered["ip"]);
     }
 
     #[Test]
-    #[Group("live-sonar")]
     public function running_command_a_second_time_fails(): void
     {
-        $this->assertEquals(0, NetflowOnPremise::count());
-
         $this->artisan("sonar:netflow:initialize")
             ->assertSuccessful();
-
-        $this->assertEquals(1, NetflowOnPremise::count());
+        $netflow = NetflowOnPremise::sole();
 
         $this->artisan("sonar:netflow:initialize")
             ->assertFailed();
-        $this->appCleanup();
+
+        $this->assertSame($netflow->id, NetflowOnPremise::sole()->id);
+        $this->assertCount(1, $this->sonar->requests);
     }
 
     #[Test]
-    #[Group("live-sonar")]
     public function running_command_a_second_time_with_force_succeeds(): void
     {
-        $this->assertEquals(0, NetflowOnPremise::count());
-
         $this->artisan("sonar:netflow:initialize")
             ->assertSuccessful();
-
-        $this->assertEquals(1, NetflowOnPremise::count());
-        $netflow = NetflowOnPremise::first();
-        $oldId = $netflow->id;
+        $oldId = NetflowOnPremise::sole()->id;
 
         $this->artisan("sonar:netflow:initialize --force")
             ->assertSuccessful();
 
-        $this->assertEquals(1, NetflowOnPremise::count());
-        $netflow = NetflowOnPremise::first();
+        $netflow = NetflowOnPremise::sole();
         $this->assertNotEquals($oldId, $netflow->id);
         $this->assertEquals(env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"), $netflow->name);
-        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);        $this->appCleanup();
+        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);
+        $this->assertSame([$netflow->id], array_keys($this->sonar->netflowOnPremises));
     }
 
-    private function appCleanup(): void
+    #[Test]
+    public function nothing_is_stored_if_sonar_rejects_the_registration(): void
     {
-        $gql = new GraphQL();
-        $netflow = NetflowOnPremise::first();
-        $gql->post($netflow->deleteMutation());
+        $this->sonar->netflowOnPremises[7] = ["id" => 7, "ip" => env("SONAR_NETFLOW_IP", "127.0.0.1")];
+
+        $this->artisan("sonar:netflow:initialize")
+            ->expectsOutputToContain("Your input failed validation.")
+            ->assertFailed();
+
+        $this->assertEquals(0, NetflowOnPremise::count());
+    }
+
+    #[Test]
+    public function nothing_is_stored_if_the_sonar_user_lacks_permission(): void
+    {
+        $this->sonar->denied = ["createNetflowOnPremise"];
+
+        $this->artisan("sonar:netflow:initialize")
+            ->expectsOutputToContain("Insufficient authorization to access resource.")
+            ->assertFailed();
+
+        $this->assertEquals(0, NetflowOnPremise::count());
+    }
+
+    #[Test]
+    public function initializing_can_be_repeated_after_sonar_was_unreachable(): void
+    {
+        $this->sonar->offline = true;
+        try {
+            $this->artisan("sonar:netflow:initialize")->run();
+            $this->fail("The connection error was hidden");
+        } catch (ConnectException) {
+            $this->assertEquals(0, NetflowOnPremise::count());
+        }
+
+        $this->sonar->offline = false;
+        $this->artisan("sonar:netflow:initialize")
+            ->assertSuccessful();
+
+        $this->assertEquals(1, NetflowOnPremise::count());
     }
 }

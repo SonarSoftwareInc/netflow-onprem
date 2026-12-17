@@ -32,7 +32,7 @@ class ProcessNetflowData implements ShouldQueue, ShouldBeUnique
 
     public function handle(): void
     {
-        $this->gql = new GraphQL();
+        $this->gql = app(GraphQL::class);
         $netflow = NetflowOnPremise::first();
 
         if (is_null($netflow)) {

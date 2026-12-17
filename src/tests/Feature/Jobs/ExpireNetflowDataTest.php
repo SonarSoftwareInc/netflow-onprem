@@ -4,6 +4,7 @@ namespace Tests\Feature\Jobs;
 
 use App\Jobs\ExpireNetflowData;
 use App\Models\NetflowOnPremise;
+use Exception;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\File;
@@ -58,5 +59,16 @@ class ExpireNetflowDataTest extends TestCase
         } else {
             $this->assertTrue(File::exists($fullPath));
         }
+    }
+
+    #[Test]
+    public function a_failing_expiration_is_an_error(): void
+    {
+        NetflowOnPremise::factory()->create();
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage("NFEXPIRE ERROR");
+
+        (new ExpireNetflowData("/does/not/exist"))->handle();
     }
 }

@@ -2,21 +2,23 @@
 
 namespace Tests\Feature\Jobs;
 
-use App\Helpers\GraphQL;
 use App\Jobs\ProcessDataUsage;
 use App\Jobs\ProcessNetflowData;
 use App\Models\Account;
 use App\Models\DataUsage;
 use App\Models\NetflowOnPremise;
 use Carbon\Carbon;
+use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
+use Tests\Support\StoresCaptures;
 use Tests\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 class ProcessDataUsageTest extends TestCase
 {
     use RefreshDatabase;
+    use StoresCaptures;
 
     #[Test]
     public function nothing_processed_if_netflow_not_initialized(): void
@@ -35,39 +37,136 @@ class ProcessDataUsageTest extends TestCase
         $process->handle();
 
         $this->assertEquals(1, DataUsage::count());
+        $this->assertSame([], $this->sonar->requests);
     }
 
     #[Test]
-    #[Group("live-sonar")]
     public function once_initialized_data_is_processed_and_statistics_updated(): void
     {
+        Storage::fake();
+        $this->sonar->assignIp(3, "2001:db8:1::/48");
+        $this->sonar->assignIp(3, "10.40.0.32");
         $this->artisan("sonar:netflow:initialize")
             ->assertSuccessful();
-        $netflow = NetflowOnPremise::first();
+
+        (new ProcessNetflowData($this->storeCapture("202408281440", $this->ipv6Capture())))->handle();
+        (new ProcessDataUsage())->handle();
+        (new ProcessNetflowData($this->storeCapture("202408281445", $this->ipv4Capture())))->handle();
+        (new ProcessDataUsage())->handle();
 
         $this->assertEquals(0, DataUsage::count());
-
-        $process = new ProcessNetflowData("/testData/2024/08/28/nfcapd.202408281445", "/testData/");
-        $process->handle();
-
-        $netflow->refresh();
-        $statistics = $netflow->statistics;
-        $this->assertEquals(2, $statistics["usage_records"]);
-        $this->assertEquals(2, DataUsage::count());
-
-        $process = new ProcessDataUsage();
-        $process->handle();
-
-        // Statistics not checked again as they are only updated in the process of netflow data
-        $this->assertEquals(0, DataUsage::count());
-
-        $this->appCleanup();
+        // Sonar calculates usage from the growth of the counters, so the last one has to cover both files
+        $latest = last($this->sonar->dataUsage);
+        $this->assertSame("2024-08-28T14:44:23+00:00", $latest["time"]);
+        $this->assertSame(3, $latest["account_id"]);
+        $this->assertSame(4500, $latest["inbytes"]);
+        $this->assertSame(1500 + 2795, $latest["outbytes"]);
+        $this->assertSame(NetflowOnPremise::sole()->ip, $latest["data_source_identifier"]);
     }
 
-    private function appCleanup(): void
+    #[Test]
+    public function usage_is_sent_with_the_fields_sonar_stores(): void
     {
-        $gql = new GraphQL();
-        $netflow = NetflowOnPremise::first();
-        $gql->post($netflow->deleteMutation());
+        NetflowOnPremise::factory()->create(["ip" => "192.0.2.1"]);
+        $this->storeUsage(3, "2024-08-28 14:44:19", 100, 2795);
+
+        (new ProcessDataUsage())->handle();
+
+        $this->assertSame(
+            [[[
+                "time" => "2024-08-28T14:44:19.000000Z",
+                "inbytes" => 100,
+                "outbytes" => 2795,
+                "account_id" => 3,
+                "data_source_identifier" => "192.0.2.1",
+                "data_source_parent" => "Netflow On Premise",
+            ]]],
+            $this->sonar->received("createDataUsages")
+        );
+    }
+
+    #[Test]
+    public function large_backlogs_are_sent_oldest_first_in_batches_of_1000(): void
+    {
+        NetflowOnPremise::factory()->create();
+        $start = Carbon::parse("2024-08-28 00:00:00");
+        // Stored newest first, to prove that the order comes from the time
+        foreach (range(1000, 0) as $second) {
+            $this->storeUsage(3, $start->clone()->addSeconds($second)->toDateTimeString(), $second, 0);
+        }
+
+        (new ProcessDataUsage())->handle();
+
+        $batches = $this->sonar->received("createDataUsages");
+        $this->assertSame([1000, 1], array_map("count", $batches));
+        $this->assertSame(range(0, 1000), array_column(array_merge(...$batches), "inbytes"));
+        $this->assertEquals(0, DataUsage::count());
+    }
+
+    #[Test]
+    public function usage_is_kept_if_sonar_rejects_it(): void
+    {
+        NetflowOnPremise::factory()->create();
+        $this->storeUsage(3, "2024-08-28 14:44:19", 100, 2795);
+        $this->sonar->denied = ["createDataUsages"];
+
+        (new ProcessDataUsage())->handle();
+
+        $this->assertEquals(1, DataUsage::count());
+        $this->assertCount(1, $this->sonar->requests);
+
+        $this->sonar->denied = [];
+        (new ProcessDataUsage())->handle();
+
+        $this->assertEquals(0, DataUsage::count());
+        $this->assertCount(1, $this->sonar->dataUsage);
+    }
+
+    #[Test]
+    public function only_accepted_batches_are_removed(): void
+    {
+        NetflowOnPremise::factory()->create();
+        $start = Carbon::parse("2024-08-28 00:00:00");
+        foreach (range(0, 999) as $second) {
+            $this->storeUsage(3, $start->clone()->addSeconds($second)->toDateTimeString(), $second, 0);
+        }
+        // The account in the second batch does not exist in Sonar, which makes it reject that whole batch
+        $this->storeUsage(4, $start->clone()->addSeconds(1000)->toDateTimeString(), 1000, 0);
+        $this->sonar->accountIds = [3];
+
+        (new ProcessDataUsage())->handle();
+
+        $this->assertCount(1000, $this->sonar->dataUsage);
+        $this->assertSame([4], DataUsage::pluck("account_id")->all());
+        $this->assertCount(2, $this->sonar->requests);
+    }
+
+    #[Test]
+    public function usage_is_kept_if_sonar_is_unreachable(): void
+    {
+        NetflowOnPremise::factory()->create();
+        $this->storeUsage(3, "2024-08-28 14:44:19", 100, 2795);
+        $this->sonar->offline = true;
+
+        try {
+            (new ProcessDataUsage())->handle();
+            $this->fail("The connection error was hidden, so the queue would not retry the job");
+        } catch (ConnectException) {
+            $this->assertEquals(1, DataUsage::count());
+        }
+    }
+
+    private function storeUsage(int $accountId, string $time, int $bytesIn, int $bytesOut): void
+    {
+        if (is_null(Account::find($accountId))) {
+            Account::factory()->create(["id" => $accountId]);
+            $this->sonar->accountIds[] = $accountId;
+        }
+        DataUsage::create([
+            "account_id" => $accountId,
+            "end_time" => $time,
+            "bytes_in" => $bytesIn,
+            "bytes_out" => $bytesOut,
+        ]);
     }
 }

@@ -36,7 +36,7 @@ class InitializeNetflow extends Command
             return 250;
         }
 
-        $gql = new GraphQL();
+        $gql = app(GraphQL::class);
 
         if ($this->option("force")) {
             $gql->post($netflow->deleteMutation());

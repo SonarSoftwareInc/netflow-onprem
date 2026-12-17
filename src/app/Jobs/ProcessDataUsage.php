@@ -64,7 +64,7 @@ GQL;
             "variables" => $variables
         ];
 
-        $gql = new GraphQL();
+        $gql = app(GraphQL::class);
         $response = $gql->post($request);
         $body = json_decode($response->getBody());
         if (

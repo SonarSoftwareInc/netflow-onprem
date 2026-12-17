@@ -51,6 +51,6 @@ jobs:
       - name: Start Postgres
         run: docker compose up --detach --wait postgresql
 
-      # Tests in the live-sonar group register with a real Sonar instance, which CI does not have.
+      # Sonar itself is replaced by tests/Support/FakeSonar.php.
       - name: Run tests
-        run: docker compose run --rm php php artisan test --exclude-group=live-sonar
+        run: docker compose run --rm php php artisan test
