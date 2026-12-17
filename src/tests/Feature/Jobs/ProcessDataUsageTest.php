@@ -104,6 +104,25 @@ class ProcessDataUsageTest extends TestCase
     }
 
     #[Test]
+    public function an_accounts_starting_zero_reaches_sonar_before_its_first_reading(): void
+    {
+        NetflowOnPremise::factory()->create();
+        $start = Carbon::parse("2024-08-28 14:40:00");
+        // Accounts are not stored in time order, so the database has to sort, which can swap rows with equal times
+        foreach (range(1, 50) as $accountId) {
+            $time = $start->clone()->addSeconds($accountId * 37 % 50)->toDateTimeString();
+            $this->storeUsage($accountId, $time, 0, 0);
+            $this->storeUsage($accountId, $time, 100, 2795);
+        }
+
+        (new ProcessDataUsage())->handle();
+
+        // Sonar only keeps the first of the two, and measures the first interval from it
+        $this->assertCount(50, $this->sonar->dataUsage);
+        $this->assertSame([0], array_values(array_unique(array_column($this->sonar->dataUsage, "inbytes"))));
+    }
+
+    #[Test]
     public function usage_is_kept_if_sonar_rejects_it(): void
     {
         NetflowOnPremise::factory()->create();

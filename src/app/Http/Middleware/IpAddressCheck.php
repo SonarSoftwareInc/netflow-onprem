@@ -28,10 +28,6 @@ class IpAddressCheck
         ) {
             return $next($request);
         }
-        // TODO: LW Remove development address
-        if ($request->ip() == "192.168.3.19") {
-            return $next($request);
-        }
 
         return abort(403, "Unauthorized");
     }
