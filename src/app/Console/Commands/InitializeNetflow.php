@@ -38,11 +38,9 @@ class InitializeNetflow extends Command
 
         $gql = app(GraphQL::class);
 
-        if ($this->option("force")) {
+        if (isset($netflow)) {
             $gql->post($netflow->deleteMutation());
-            NetflowOnPremise::truncate();
         }
-
 
         $netflow = new NetflowOnPremise([
             "name" => env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"),
@@ -58,6 +56,8 @@ class InitializeNetflow extends Command
             $this->error($body->errors[0]->message ?? "An unknown error has occurred");
             return 251;
         }
+        // The old ID is the only way to delete that collector from Sonar, so it is kept until the new one exists
+        NetflowOnPremise::truncate();
         $netflow->id = $body->data->createNetflowOnPremise->id ?? null;
         $netflow->save();
         return 0;

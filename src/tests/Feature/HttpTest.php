@@ -61,6 +61,7 @@ final class HttpTest extends TestCase
     #[TestWith(["172.30.68.254", true])]
     #[TestWith(["172.30.67.255", false])]
     #[TestWith(["172.30.69.1", false])]
+    #[TestWith(["192.168.3.19", false])]
     #[TestWith(["203.0.113.10", false])]
     #[TestWith(["2001:db8::1", false])]
     public function process_data_is_only_available_inside_the_docker_network(string $ip, bool $allowed): void

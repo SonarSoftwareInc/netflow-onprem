@@ -7,6 +7,7 @@ use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 
 final class InitializeNetflowTest extends TestCase
 {
@@ -62,6 +63,37 @@ final class InitializeNetflowTest extends TestCase
         $this->assertNotEquals($oldId, $netflow->id);
         $this->assertEquals(env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"), $netflow->name);
         $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);
+        $this->assertSame([$netflow->id], array_keys($this->sonar->netflowOnPremises));
+    }
+
+    #[Test]
+    public function force_registers_a_collector_that_was_never_initialized(): void
+    {
+        $this->artisan("sonar:netflow:initialize --force")
+            ->assertSuccessful();
+
+        $this->assertSame([NetflowOnPremise::sole()->id], array_keys($this->sonar->netflowOnPremises));
+    }
+
+    #[Test]
+    #[TestWith(["deleteNetflowOnPremise"])]
+    #[TestWith(["createNetflowOnPremise"])]
+    public function force_can_be_repeated_after_sonar_rejected_part_of_it(string $rejected): void
+    {
+        $this->artisan("sonar:netflow:initialize")
+            ->assertSuccessful();
+        $oldId = NetflowOnPremise::sole()->id;
+
+        $this->sonar->denied = [$rejected];
+        $this->artisan("sonar:netflow:initialize --force")
+            ->assertFailed();
+
+        $this->sonar->denied = [];
+        $this->artisan("sonar:netflow:initialize --force")
+            ->assertSuccessful();
+
+        $netflow = NetflowOnPremise::sole();
+        $this->assertNotEquals($oldId, $netflow->id);
         $this->assertSame([$netflow->id], array_keys($this->sonar->netflowOnPremises));
     }
 

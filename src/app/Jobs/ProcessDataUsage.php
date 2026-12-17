@@ -22,7 +22,9 @@ class ProcessDataUsage implements ShouldQueue, ShouldBeUnique
 
         $dataUsageCount = DataUsage::count();
         do {
+            // An account's starting zero has the same time as its first reading, and Sonar keeps whichever comes first
             $dataUsages = DataUsage::orderBy("end_time", "asc")
+                ->orderBy("id", "asc")
                 ->limit(1000)
                 ->get();
             if (is_null($dataUsages)) {
