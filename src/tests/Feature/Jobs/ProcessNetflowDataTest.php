@@ -11,6 +11,7 @@ use Exception;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use ReflectionClass;
 use Tests\TestCase;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 class ProcessNetflowDataTest extends TestCase
@@ -56,6 +57,7 @@ class ProcessNetflowDataTest extends TestCase
     // This test (and others) rely on the fact that we have a clean demo seeded instance that the environment is pointed
     // at and of course that the token is valid so that it can access the instance.
     #[Test]
+    #[Group("live-sonar")]
     public function a_valid_file_updates_statistics_creates_usage_and_saves_account_counters(): void
     {
         $this->artisan("sonar:netflow:initialize")

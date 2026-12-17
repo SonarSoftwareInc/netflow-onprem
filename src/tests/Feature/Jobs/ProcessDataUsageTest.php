@@ -11,6 +11,7 @@ use App\Models\NetflowOnPremise;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 class ProcessDataUsageTest extends TestCase
@@ -37,6 +38,7 @@ class ProcessDataUsageTest extends TestCase
     }
 
     #[Test]
+    #[Group("live-sonar")]
     public function once_initialized_data_is_processed_and_statistics_updated(): void
     {
         $this->artisan("sonar:netflow:initialize")
