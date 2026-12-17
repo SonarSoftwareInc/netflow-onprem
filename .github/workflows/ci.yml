@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same two copies an install makes. SONAR_URL is pointed at a host that can never resolve, so a test that
+      # needs a real Sonar instance fails here instead of calling out.
+      - name: Create environment files
+        run: |
+          sed 's|^SONAR_URL=.*|SONAR_URL=https://sonar.invalid|' .env.example > .env
+          cp .env src/.env
+
+      - uses: docker/setup-buildx-action@v4
+
+      # The suite needs nfdump/nfexpire and the /var/www/html path, so it runs in the image we ship.
+      - name: Build PHP image
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: docker-compose.yml
+          targets: php
+          load: true
+          set: |
+            php.tags=netflow-onprem-php
+            php.cache-from=type=gha
+            php.cache-to=type=gha
+
+      - name: Install Composer dependencies
+        run: docker compose run --rm php composer install --no-interaction --no-progress
+
+      - name: Generate application key
+        run: docker compose run --rm php php artisan key:generate
+
+      - name: Start Postgres
+        run: docker compose up --detach --wait postgresql
+
+      # Tests in the live-sonar group register with a real Sonar instance, which CI does not have.
+      - name: Run tests
+        run: docker compose run --rm php php artisan test --exclude-group=live-sonar

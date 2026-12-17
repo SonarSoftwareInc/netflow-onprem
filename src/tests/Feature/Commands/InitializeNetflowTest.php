@@ -6,12 +6,14 @@ use App\Helpers\GraphQL;
 use App\Models\NetflowOnPremise;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 final class InitializeNetflowTest extends TestCase
 {
     use RefreshDatabase;
     #[Test]
+    #[Group("live-sonar")]
     public function initializing_netflow_succeeds_if_environment_variables_setup(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
@@ -28,6 +30,7 @@ final class InitializeNetflowTest extends TestCase
     }
 
     #[Test]
+    #[Group("live-sonar")]
     public function running_command_a_second_time_fails(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
@@ -43,6 +46,7 @@ final class InitializeNetflowTest extends TestCase
     }
 
     #[Test]
+    #[Group("live-sonar")]
     public function running_command_a_second_time_with_force_succeeds(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
