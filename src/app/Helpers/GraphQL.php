@@ -11,9 +11,13 @@ class GraphQL
 {
     public ?Client $client = null;
 
-    public function __construct()
+    /**
+     * @param callable|null $handler Guzzle handler that sends the requests, Guzzle's default when null
+     */
+    public function __construct(?callable $handler = null)
     {
         $this->client = new Client([
+            "handler" => $handler,
             "base_uri" => Config::get("sonar.url") . "/api/graphql",
             "timeout" => 60,
             "headers" => [
