@@ -58,4 +58,17 @@ final class PostDataUsageTest extends TestCase
             ProcessDataUsage::class,
         );
     }
+
+    #[Test]
+    public function job_is_not_submitted_again_while_one_is_pending(): void
+    {
+        Queue::fake();
+        NetflowOnPremise::factory()->create();
+        DataUsage::factory()->create();
+
+        $this->artisan("sonar:post:data-usage")->assertSuccessful();
+        $this->artisan("sonar:post:data-usage")->assertSuccessful();
+
+        Queue::assertPushed(ProcessDataUsage::class, 1);
+    }
 }

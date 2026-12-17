@@ -46,6 +46,17 @@ final class HttpTest extends TestCase
     }
 
     #[Test]
+    public function only_one_process_data_job_is_queued_at_a_time(): void
+    {
+        Queue::fake();
+
+        $this->postJson("/api/process_data", ["file" => "nfcapd.202408150000"])->assertStatus(200);
+        $this->postJson("/api/process_data", ["file" => "nfcapd.202408150005"])->assertStatus(200);
+
+        Queue::assertPushed(ProcessNetflowData::class, 1);
+    }
+
+    #[Test]
     public function calling_process_data_without_a_file_does_not_dispatch_a_job(): void
     {
         Queue::fake();
