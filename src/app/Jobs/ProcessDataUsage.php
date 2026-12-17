@@ -70,7 +70,7 @@ GQL;
         $response = $gql->post($request);
         $body = json_decode($response->getBody());
         if (
-            ! $response->getStatusCode() === 200
+            $response->getStatusCode() !== 200
             || is_null($body->data->createDataUsages)
             || $body->data->createDataUsages->success == false
         ) {

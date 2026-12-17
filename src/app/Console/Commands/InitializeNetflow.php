@@ -50,7 +50,7 @@ class InitializeNetflow extends Command
         $response = $gql->post($netflow->createMutation());
         $body = json_decode($response->getBody());
         if (
-            ! $response->getStatusCode() === 200
+            $response->getStatusCode() !== 200
             || is_null($body->data->createNetflowOnPremise)
         ) {
             $this->error($body->errors[0]->message ?? "An unknown error has occurred");
