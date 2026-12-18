@@ -8,7 +8,6 @@ use Exception;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 use PHPUnit\Framework\Attributes\Test;
@@ -17,16 +16,37 @@ class ExpireNetflowDataTest extends TestCase
 {
     use RefreshDatabase;
 
+    private string $dataPath;
+
+    private string $capture;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // nfexpire deletes captures and rewrites .nfstat, so it runs on a copy of the tracked fixture
+        $this->dataPath = sys_get_temp_dir() . "/" . uniqid("netflow-expire-", true);
+        File::copyDirectory(storage_path("app/testData"), $this->dataPath);
+        $this->capture = "{$this->dataPath}/2024/08/28/nfcapd.202408281445";
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->dataPath);
+
+        parent::tearDown();
+    }
+
     #[Test]
     public function nothing_processed_if_netflow_not_initialized(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
-        $this->assertTrue(Storage::exists("/testData/2024/08/28/nfcapd.202408281445"));
+        $this->assertTrue(File::exists($this->capture));
 
-        $process = new ExpireNetflowData("/var/www/html/storage/app/testData");
+        $process = new ExpireNetflowData($this->dataPath);
         $process->handle();
 
-        $this->assertTrue(Storage::exists("/testData/2024/08/28/nfcapd.202408281445"));
+        $this->assertTrue(File::exists($this->capture));
     }
 
     // The file being tested is 3821 bytes and contains data from 2024-08-28 14:26:41 - 2024-08-28 14:44:34
@@ -41,24 +61,15 @@ class ExpireNetflowDataTest extends TestCase
         bool $shouldRemove
     ): void {
         NetflowOnPremise::factory()->create();
-        $fullPath = Storage::path("/testData/2024/08/28/nfcapd.202408281445");
-        $this->assertTrue(File::exists($fullPath));
+        $this->assertTrue(File::exists($this->capture));
 
         Config::set("sonar.netflow.max_life", $maxLife);
         Config::set("sonar.netflow.max_size", $maxSize);
 
-        $process = new ExpireNetflowData("/var/www/html/storage/app/testData");
+        $process = new ExpireNetflowData($this->dataPath);
         $process->handle();
 
-        if ($shouldRemove) {
-            $this->assertFalse(File::exists($fullPath));
-            Storage::copy(
-                "/testData/ORIG-nfcapd.202408281445",
-                "/testData/2024/08/28/nfcapd.202408281445"
-            );
-        } else {
-            $this->assertTrue(File::exists($fullPath));
-        }
+        $this->assertSame(! $shouldRemove, File::exists($this->capture));
     }
 
     #[Test]
