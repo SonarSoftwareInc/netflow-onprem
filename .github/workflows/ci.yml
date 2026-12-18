@@ -45,6 +45,9 @@ jobs:
       - name: Install Composer dependencies
         run: docker compose run --rm php composer install --no-interaction --no-progress
 
+      - name: Audit Composer dependencies
+        run: docker compose run --rm php composer audit --locked
+
       - name: Generate application key
         run: docker compose run --rm php php artisan key:generate
 
