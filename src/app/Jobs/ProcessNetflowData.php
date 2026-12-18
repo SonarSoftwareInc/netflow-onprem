@@ -442,7 +442,7 @@ GQL;
         $response = $this->gql->post($netflow->updateMutation());
         $body = json_decode($response->getBody());
         if (
-            ! $response->getStatusCode() === 200
+            $response->getStatusCode() !== 200
             || is_null($body?->data?->updateNetflowOnPremise)
         ) {
             throw new Exception($body->errors[0]->message ?? "Could not update progress!");
