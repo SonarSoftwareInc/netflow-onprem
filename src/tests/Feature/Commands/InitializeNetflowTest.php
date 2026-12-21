@@ -17,13 +17,14 @@ final class InitializeNetflowTest extends TestCase
     public function initializing_netflow_succeeds_if_environment_variables_setup(): void
     {
         $this->assertEquals(0, NetflowOnPremise::count());
+        config(["sonar.netflow.name" => "Edge collector", "sonar.netflow.ip" => "198.51.100.7"]);
 
         $this->artisan("sonar:netflow:initialize")
             ->assertSuccessful();
 
         $netflow = NetflowOnPremise::sole();
-        $this->assertEquals(env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"), $netflow->name);
-        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);
+        $this->assertEquals("Edge collector", $netflow->name);
+        $this->assertEquals("198.51.100.7", $netflow->ip);
         $this->assertNull($netflow->last_processed_timestamp);
         $this->assertNull($netflow->last_processed_filename);
         $this->assertNull($netflow->last_processed_size);
@@ -61,8 +62,8 @@ final class InitializeNetflowTest extends TestCase
 
         $netflow = NetflowOnPremise::sole();
         $this->assertNotEquals($oldId, $netflow->id);
-        $this->assertEquals(env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"), $netflow->name);
-        $this->assertEquals(env("SONAR_NETFLOW_IP", "127.0.0.1"), $netflow->ip);
+        $this->assertEquals(config("sonar.netflow.name"), $netflow->name);
+        $this->assertEquals(config("sonar.netflow.ip"), $netflow->ip);
         $this->assertSame([$netflow->id], array_keys($this->sonar->netflowOnPremises));
     }
 
@@ -100,7 +101,7 @@ final class InitializeNetflowTest extends TestCase
     #[Test]
     public function nothing_is_stored_if_sonar_rejects_the_registration(): void
     {
-        $this->sonar->netflowOnPremises[7] = ["id" => 7, "ip" => env("SONAR_NETFLOW_IP", "127.0.0.1")];
+        $this->sonar->netflowOnPremises[7] = ["id" => 7, "ip" => config("sonar.netflow.ip")];
 
         $this->artisan("sonar:netflow:initialize")
             ->expectsOutputToContain("Your input failed validation.")

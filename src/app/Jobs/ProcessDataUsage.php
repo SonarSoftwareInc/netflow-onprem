@@ -27,7 +27,7 @@ class ProcessDataUsage implements ShouldQueue, ShouldBeUnique
                 ->orderBy("id", "asc")
                 ->limit(1000)
                 ->get();
-            if (is_null($dataUsages)) {
+            if ($dataUsages->isEmpty()) {
                 break;
             }
             $uploadBatch = [];

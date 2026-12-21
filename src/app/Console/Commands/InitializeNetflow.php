@@ -43,8 +43,8 @@ class InitializeNetflow extends Command
         }
 
         $netflow = new NetflowOnPremise([
-            "name" => env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"),
-            "ip" => env("SONAR_NETFLOW_IP", "127.0.0.1"),
+            "name" => config("sonar.netflow.name"),
+            "ip" => config("sonar.netflow.ip"),
             "statistics" => [],
         ]);
         $response = $gql->post($netflow->createMutation());
