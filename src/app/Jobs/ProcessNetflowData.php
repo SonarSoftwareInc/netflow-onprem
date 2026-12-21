@@ -68,7 +68,7 @@ class ProcessNetflowData implements ShouldQueue, ShouldBeUnique
                 "flows" => 0,
             ];
 
-            $netflow->last_processed_timestamp = Carbon::now("UTC")->toDateTimeString();
+            $netflow->last_processed_timestamp = Carbon::now("UTC");
             $processed = $this->processFile($dumpFile);
             if (! $processed) {
                 return;
@@ -433,7 +433,7 @@ GQL;
         if ($assignmentResponse->getStatusCode() !== 200) {
             return [];
         }
-        return $body?->data?->account_ip_assignments?->entities ?? [];
+        return $body->data->account_ip_assignments->entities ?? [];
     }
 
     public function updateProgress(NetflowOnPremise $netflow): void
@@ -442,7 +442,7 @@ GQL;
         $response = $this->gql->post($netflow->updateMutation());
         $body = json_decode($response->getBody());
         if (
-            ! $response->getStatusCode() === 200
+            $response->getStatusCode() !== 200
             || is_null($body?->data?->updateNetflowOnPremise)
         ) {
             throw new Exception($body->errors[0]->message ?? "Could not update progress!");

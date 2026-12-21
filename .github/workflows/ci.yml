@@ -51,6 +51,9 @@ jobs:
       - name: Generate application key
         run: docker compose run --rm php php artisan key:generate
 
+      - name: Static analysis
+        run: docker compose run --rm php vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
       - name: Start Postgres
         run: docker compose up --detach --wait postgresql
 

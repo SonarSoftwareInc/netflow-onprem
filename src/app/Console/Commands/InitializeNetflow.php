@@ -43,14 +43,14 @@ class InitializeNetflow extends Command
         }
 
         $netflow = new NetflowOnPremise([
-            "name" => env("SONAR_NETFLOW_NAME", "Env SONAR_NETFLOW_NAME unset"),
-            "ip" => env("SONAR_NETFLOW_IP", "127.0.0.1"),
+            "name" => config("sonar.netflow.name"),
+            "ip" => config("sonar.netflow.ip"),
             "statistics" => [],
         ]);
         $response = $gql->post($netflow->createMutation());
         $body = json_decode($response->getBody());
         if (
-            ! $response->getStatusCode() === 200
+            $response->getStatusCode() !== 200
             || is_null($body->data->createNetflowOnPremise)
         ) {
             $this->error($body->errors[0]->message ?? "An unknown error has occurred");
